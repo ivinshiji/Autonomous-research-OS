@@ -50,7 +50,14 @@ def grade_generation(state: GraphState) -> GraphState:
             f"[grade_generation] Generation grounded=True, addresses_question={answer_addresses_question}"
         )
 
-    return {**state, "evaluation_scores": evaluation_scores}
+    # Count a failed check as one corrective iteration. Without this, the
+    # "not_supported -> generate" loop never uses up the iteration budget and can
+    # run until LangGraph's recursion limit, spending an LLM call each time.
+    iteration_count = state.get("iteration_count", 0)
+    if not grounded or answer_addresses_question == "no":
+        iteration_count += 1
+
+    return {**state, "evaluation_scores": evaluation_scores, "iteration_count": iteration_count}
 
 
 def decide_after_generation_grading(state: GraphState) -> str:

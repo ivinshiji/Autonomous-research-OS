@@ -47,7 +47,7 @@ Python · LangGraph · LangChain · FAISS · BM25 · Sentence-Transformers · Gr
 git clone https://github.com/ivinshiji/autonomous-research-os.git
 cd autonomous-research-os
 python -m venv .venv && source .venv/bin/activate   # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
+pip install -r requirements.txt          # app only; use requirements-dev.txt for tests, RAGAS and other backends
 cp .env.example .env        # Windows: copy .env.example .env  -> then add your GROQ_API_KEY
 ```
 
@@ -70,6 +70,7 @@ python -m app.main chat                       # multi-turn chat
 **Tests and evaluation**
 
 ```bash
+pip install -r requirements-dev.txt
 pytest -q                                     # offline unit tests (no API keys needed)
 python -m evaluation.evaluate_ragas           # RAGAS: corrective pipeline vs naive RAG
 ```
