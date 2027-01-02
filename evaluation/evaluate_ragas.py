@@ -12,14 +12,21 @@ Precision, Context Recall) for each, printing a clean benchmark comparison
 table at the end.
 
 Usage:
-    python -m evaluation.evaluate_ragas --n-questions 10
-    python -m evaluation.evaluate_ragas --n-questions 10 --output results.csv
+    python -m evaluation.evaluate_ragas --n-questions 5
+    python -m evaluation.evaluate_ragas --n-questions 5 --output results.csv
+
+The RAGAS judge runs on Groq too (RAGAS_JUDGE_MODEL, default
+openai/gpt-oss-20b), so no OpenAI key is needed. On Groq's free tier, keep
+--n-questions at about 5: each question costs roughly 30 LLM calls in total.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
+from datetime import date
+from pathlib import Path
 from typing import Dict, List
 
 import pandas as pd
@@ -27,10 +34,13 @@ from datasets import Dataset
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.checkpoint.memory import MemorySaver
 from ragas import evaluate
+from ragas.embeddings import LangchainEmbeddingsWrapper
+from ragas.llms import LangchainLLMWrapper
 from ragas.metrics import answer_relevancy, context_precision, context_recall, faithfulness
+from ragas.run_config import RunConfig
 from tabulate import tabulate
 
-from app.chains import get_llm
+from app.chains import get_embeddings, get_llm
 from app.config import logger, settings
 from app.graph import compile_app, run_query
 from app.ingest import ingest_papers_dir
@@ -120,6 +130,25 @@ def run_corrective_rag(question: str, app) -> Dict[str, object]:
 # --------------------------------------------------------------------------- #
 # 4. RAGAS scoring
 # --------------------------------------------------------------------------- #
+def _ragas_judge():
+    """RAGAS defaults to OpenAI (gpt-4o-mini) when no judge is given, which
+    fails without an OpenAI key. Use the project's own providers instead: a
+    Groq model as the judge and the local embeddings for answer relevancy."""
+    if settings.llm_provider == "groq":
+        from langchain_groq import ChatGroq
+
+        judge_model = os.getenv("RAGAS_JUDGE_MODEL", "openai/gpt-oss-20b")
+        judge = ChatGroq(model=judge_model, temperature=0.0, api_key=settings.groq_api_key)
+    else:
+        judge = get_llm(temperature=0.0)
+    return LangchainLLMWrapper(judge), LangchainEmbeddingsWrapper(get_embeddings())
+
+
+# One request at a time with long back-off, so free-tier rate limits slow the
+# run down instead of failing it.
+_RUN_CONFIG = RunConfig(max_workers=1, max_retries=10, max_wait=60, timeout=300)
+
+
 def score_pipeline(records: List[Dict[str, object]], testset: List[Dict[str, str]]) -> Dict[str, float]:
     """Run RAGAS metrics over a list of {answer, contexts} records paired
     with the synthetic testset's questions/ground truths."""
@@ -132,9 +161,13 @@ def score_pipeline(records: List[Dict[str, object]], testset: List[Dict[str, str
         }
     )
 
+    judge_llm, judge_embeddings = _ragas_judge()
     result = evaluate(
         ragas_dataset,
         metrics=[faithfulness, answer_relevancy, context_precision, context_recall],
+        llm=judge_llm,
+        embeddings=judge_embeddings,
+        run_config=_RUN_CONFIG,
     )
     return result.to_pandas()[
         ["faithfulness", "answer_relevancy", "context_precision", "context_recall"]
@@ -146,7 +179,7 @@ def score_pipeline(records: List[Dict[str, object]], testset: List[Dict[str, str
 # --------------------------------------------------------------------------- #
 def main() -> None:
     parser = argparse.ArgumentParser(description="Benchmark Naive RAG vs Corrective RAG using RAGAS")
-    parser.add_argument("--n-questions", type=int, default=10, help="Number of synthetic QA pairs to generate")
+    parser.add_argument("--n-questions", type=int, default=5, help="Number of synthetic QA pairs to generate")
     parser.add_argument("--output", type=str, default=None, help="Optional CSV path to save the benchmark table")
     args = parser.parse_args()
 
@@ -206,6 +239,17 @@ def main() -> None:
     print("=" * 90)
     print(table_str)
     print("=" * 90 + "\n")
+
+    # Save a Markdown copy for the README.
+    results_md = Path("evaluation") / "results.md"
+    results_md.write_text(
+        f"RAGAS benchmark, {date.today().isoformat()}: {len(testset)} synthetic questions "
+        f"from the sample papers in data/papers. Pipeline LLM: {settings.groq_chat_model}; "
+        f"judge: {os.getenv('RAGAS_JUDGE_MODEL', 'openai/gpt-oss-20b')}.\n\n"
+        + table_str + "\n",
+        encoding="utf-8",
+    )
+    logger.info(f"Markdown results saved to {results_md}")
 
     if args.output:
         df = pd.DataFrame(rows, columns=["Metric", "Naive RAG", "Corrective RAG", "Delta"])
